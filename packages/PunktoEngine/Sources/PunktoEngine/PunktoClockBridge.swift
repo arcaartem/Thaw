@@ -6,6 +6,7 @@
 //  Licensed under the GNU GPLv3
 
 import AppKit
+import Combine
 import MenuBarModel
 import PlatformRuntimeKit
 
@@ -48,6 +49,7 @@ public final class PunktoClockBridge {
     private var input = NotificationCenterInputState()
     private var bands: [CGRect]?
     private var observers: [any NSObjectProtocol] = []
+    private var privilegeWatch: AnyCancellable?
     private let panelPresenting: (() -> Bool)?
     private let defaults: UserDefaults
     private lazy var activation: NotificationCenterActivation = {
@@ -89,6 +91,7 @@ public final class PunktoClockBridge {
     public func synchronize() {
         if isAllowed() || input.hasClockPress {
             observeDisplaysIfNeeded()
+            watchPrivilegeIfNeeded()
             let tap = tap ?? makeTap()
             self.tap = tap
             if tap.ensureValid(), !tap.isEnabled {
@@ -186,6 +189,14 @@ public final class PunktoClockBridge {
         let read = readBands()
         bands = read
         return read
+    }
+
+    private func watchPrivilegeIfNeeded() {
+        guard privilegeWatch == nil else { return }
+        privilegeWatch = EventTapPrivilege.onChange { [weak self] in
+            EventTapPrivilege.probe()
+            self?.synchronize()
+        }
     }
 
     private func observeDisplaysIfNeeded() {
