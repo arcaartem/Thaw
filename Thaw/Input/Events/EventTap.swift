@@ -5,6 +5,7 @@
 //  Copyright (Thaw) © 2026 Toni Förster
 //  Licensed under the GNU GPLv3
 
+import ApplicationServices
 import CoreGraphics
 import Foundation
 import MenuBarModel
@@ -209,18 +210,61 @@ final nonisolated class EventTap: @unchecked Sendable {
         if Self.disableNotices.contains(type) {
             // The window server switched us off. Turn the tap back on and
             // swallow the notification, which is not a real event.
-            let reason = type == .tapDisabledByTimeout ? "timeout" : "user input"
-            Self.diagLog.warning("Event tap \"\(label)\" was disabled by \(reason), re-enabling")
-            enable()
+            recover(from: type)
             return nil
         }
         guard isEnabled else {
+            return Unmanaged.passUnretained(event)
+        }
+        guard mayFilterEvents else {
+            state.withLock { state in
+                if let machPort = state.machPort {
+                    CGEvent.tapEnable(tap: machPort, enable: false)
+                }
+            }
+            withdrawIfStillBarred()
             return Unmanaged.passUnretained(event)
         }
         guard let forwarded = callback(self, event) else {
             return nil
         }
         return Unmanaged.passUnretained(forwarded)
+    }
+
+    private var mayFilterEvents: Bool {
+        creationOption != .defaultTap || EventTapPrivilege.allowsFiltering
+    }
+
+    private func recover(from notice: CGEventType) {
+        let reason = notice == .tapDisabledByTimeout ? "timeout" : "user input"
+        if creationOption == .defaultTap {
+            EventTapPrivilege.probe()
+        }
+        guard mayFilterEvents else {
+            Self.diagLog.error("Event tap \"\(label)\" was disabled by \(reason) and may not filter events")
+            withdrawIfStillBarred()
+            return
+        }
+        Self.diagLog.warning("Event tap \"\(label)\" was disabled by \(reason), re-enabling")
+        enable()
+    }
+
+    private func withdraw() {
+        Self.unregisterTap(self)
+        teardownPort()
+    }
+
+    private func withdrawBarred() {
+        guard state.withLock({ $0.machPort != nil }) else { return }
+        Self.diagLog.error("Event tap \"\(label)\" may not filter events, removing it")
+        withdraw()
+    }
+
+    private func withdrawIfStillBarred() {
+        DispatchQueue.main.async {
+            guard !self.mayFilterEvents else { return }
+            self.withdrawBarred()
+        }
     }
 
     /// Opens the Mach port and run loop source for the stored creation
@@ -295,6 +339,10 @@ final nonisolated class EventTap: @unchecked Sendable {
     /// recreated).
     @discardableResult
     func ensureValid() -> Bool {
+        guard creationOption != .defaultTap || EventTapPrivilege.confirmsFiltering() else {
+            withdrawBarred()
+            return false
+        }
         if isValid {
             return true
         }
@@ -320,8 +368,7 @@ final nonisolated class EventTap: @unchecked Sendable {
     private func recreate() -> Bool {
         let tapLabel = self.label
         // Clean up the old tap without setting isInvalidated (we want to reuse this instance).
-        Self.unregisterTap(self)
-        teardownPort()
+        withdraw()
 
         switch openPort() {
         case .opened:
@@ -348,12 +395,15 @@ final nonisolated class EventTap: @unchecked Sendable {
         guard !alreadyInvalidated else {
             return
         }
-        Self.unregisterTap(self)
-        teardownPort()
+        withdraw()
     }
 
     /// Switches the tap on and attaches it to the run loop.
     func enable() {
+        guard mayFilterEvents else {
+            withdrawBarred()
+            return
+        }
         state.withLock { state in
             guard let machPort = state.machPort, let source = state.source else {
                 return

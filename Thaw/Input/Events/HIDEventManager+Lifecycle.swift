@@ -12,10 +12,18 @@ import Combine
 import Foundation
 
 extension HIDEventManager {
+    private func permissionChangeFollower() -> Set<AnyCancellable> {
+        let follower = EventTapPrivilege.onChange { [weak self] in
+            EventTapPrivilege.probe()
+            self?.performHealthCheck()
+        }
+        return [follower]
+    }
+
     /// Subscribes to the settings and system notifications the manager has to
     /// react to, replacing any subscriptions from a previous call.
     func configureCancellables() {
-        var c = nativeHidingFollower()
+        var c = nativeHidingFollower().union(permissionChangeFollower())
 
         if let appState {
             // Pre-seed so the initial emission does no rearm work when
