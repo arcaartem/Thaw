@@ -1368,7 +1368,7 @@ extension MenuBarGeometryRefreshTests {
             harness.value.itemBounds = [after]
             harness.refresh.schedule(.geometryChanged)
         }
-        harness.heldInput.isCommandDown = true
+        harness.heldInput = .init(isCommandDown: true, isPointerInMenuBar: true)
         let readsBeforeHold = harness.visibleReadCount
         for _ in 0 ..< 60 {
             harness.clock.advance(by: .milliseconds(50))
@@ -1385,6 +1385,61 @@ extension MenuBarGeometryRefreshTests {
         #expect(harness.publishedSnapshots.last?.itemBounds.last?.minX == after.minX)
     }
 
+    @Test("⌘ held away from the menu bar, even with a click, doesn't pause captures")
+    func commandAwayFromTheBarKeepsSampling() async throws {
+        let harness = GeometryRefreshHarness()
+        defer { harness.close() }
+        let after = CGRect(x: 140, y: 0, width: 108, height: 30)
+        harness.isRevealed = true
+        harness.readVisible = { .init(itemBounds: [after], chevronFrame: .zero, hasInkBounds: true) }
+        harness.heldInput = .init(isCommandDown: true)
+
+        harness.refresh.followNativeOverflowClick(inMenuBar: false, withCommand: true)
+        harness.refresh.schedule(.visibilityChanged)
+        await harness.settle()
+        #expect(harness.publishedSnapshots.last?.itemBounds == [after])
+    }
+
+    @Test("An owner read from during a ⌘-hold can't replace the bar drawn after it")
+    func heldOwnerReadIsOlderThanTheReleasedBar() async throws {
+        let harness = GeometryRefreshHarness()
+        let ownerRead = GeometryReadGate()
+        defer {
+            ownerRead.resume(nil)
+            harness.close()
+        }
+        let before = CGRect(x: 150, y: 0, width: 98, height: 30)
+        let after = CGRect(x: 140, y: 0, width: 108, height: 30)
+        let staleChevron = CGRect(x: 120, y: 0, width: 20, height: 30)
+        harness.initialSnapshot = .init(itemBounds: [before], chevronFrame: .zero)
+        var drawn = [before]
+        harness.readVisible = { .init(itemBounds: drawn, chevronFrame: .zero, hasInkBounds: true) }
+        harness.readOperation = { await ownerRead.read() }
+        var publications = harness.publications.makeAsyncIterator()
+        harness.refresh.followNativeOverflowClick(inMenuBar: true)
+        await harness.settle()
+        try #require(harness.visibleReadCount == 1)
+
+        harness.heldInput = .init(isCommandDown: true, isPointerInMenuBar: true)
+        harness.clock.advance(by: .milliseconds(16))
+        await harness.settle()
+        harness.refresh.schedule(.geometryChanged)
+        for _ in 0 ..< 20 {
+            harness.clock.advance(by: .milliseconds(50))
+            await harness.settle()
+        }
+        try #require(harness.readCount == 1 && harness.visibleReadCount == 1)
+        let heldRead = MenuBarGeometryRefresh.Snapshot(itemBounds: [after], chevronFrame: staleChevron, readAt: harness.clock.now)
+
+        drawn = [after]
+        harness.heldInput = .init()
+        harness.clock.advance(by: .milliseconds(50))
+        try #require(await publications.next()?.itemBounds == [after])
+        ownerRead.resume(heldRead)
+        await harness.settle()
+        #expect(!harness.publishedSnapshots.contains { $0.chevronFrame == staleChevron })
+    }
+
     @Test("⌘ going down again just as the pause ends delays the follow instead of dropping it")
     func commandReturningAtReleaseKeepsTheClick() async throws {
         let harness = GeometryRefreshHarness()
@@ -1396,7 +1451,7 @@ extension MenuBarGeometryRefreshTests {
 
         harness.refresh.followNativeOverflowClick(inMenuBar: true, withCommand: true)
         try #require(await sleeps.next() == .milliseconds(50))
-        harness.nextHeldInputs = [.init(), .init(isCommandDown: true)]
+        harness.nextHeldInputs = [.init(), .init(isCommandDown: true, isPointerInMenuBar: true)]
         harness.clock.advance(by: .milliseconds(50))
         await harness.settle()
         #expect(harness.nextHeldInputs.isEmpty)

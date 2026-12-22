@@ -234,8 +234,7 @@ final class MenuBarGeometryRefresh {
         if hasDrawnGeometry || overflowInk.hasSample,
            confirmingVisibleEdge || ItemSpans(snapshot.itemBounds, notch: notch) != ItemSpans(currentSnapshot().itemBounds, notch: notch)
         {
-            let readAt = now()
-            let raw = await readCurrentVisibleGeometry()
+            let (raw, readAt) = await readCurrentVisibleGeometry()
             guard !Task.isCancelled, slot.isCurrent(ticket) else { return false }
             guard isFreshEnoughToDraw(snapshot.readAt), let raw else { return true }
             let drawn = overflowInk.reconcile(raw, with: currentSnapshot(), readAt: readAt, notch: notch)
@@ -259,11 +258,12 @@ final class MenuBarGeometryRefresh {
         return false
     }
 
-    private func readCurrentVisibleGeometry() async -> Snapshot? {
+    private func readCurrentVisibleGeometry() async -> (drawn: Snapshot?, readAt: ContinuousClock.Instant) {
         await commandDrag.waitUntilReleased()
+        let readAt = now()
         let generation = menuGeneration()
-        guard !Task.isCancelled, let drawn = await readVisible(), generation == menuGeneration() else { return nil }
-        return drawn
+        guard !Task.isCancelled, let drawn = await readVisible(), generation == menuGeneration() else { return (nil, readAt) }
+        return (drawn, readAt)
     }
 
     func cancel() {
@@ -324,17 +324,17 @@ private extension MenuBarGeometryRefresh {
         let probeUntil = notch == nil ? fastUntil : overflowFollow.deadline(from: requestedAt, fastUntil: fastUntil)
         var sampleOnResume = overflowFollow == .resume
         while !Task.isCancelled {
-            let readAt = now()
+            let wokeAt = now()
             let fastDeadline = overflowFollow == .nativeClick ? nativeFastUntil ?? fastUntil : fastUntil
             if let watchedSlot, placedEdge.lastReadFrame != watchedSlot { break }
-            let inProbe = readAt < max(probeUntil, fastDeadline)
-            let isFast = readAt < fastDeadline
+            let inProbe = wokeAt < max(probeUntil, fastDeadline)
+            let isFast = wokeAt < fastDeadline
             let trailingDeadline = overflowFollow.trailingDeadline(fastUntil: fastDeadline)
-            var followsTrailing = readAt < trailingDeadline
+            var followsTrailing = wokeAt < trailingDeadline
             let interval = overflowFollow.interval(isFast: isFast, inProbe: inProbe, hasOverflow: hasOverflow(on: notch))
                 ?? (followsTrailing ? .milliseconds(32) : nil)
             guard sampleOnResume || interval != nil else { break }
-            let snapshot = await readCurrentVisibleGeometry()
+            let (snapshot, readAt) = await readCurrentVisibleGeometry()
             let generation = menuGeneration()
             if overflowFollow == .reveal, followsTrailing, let snapshot, isFreshEnoughToDraw(readAt),
                snapshot.nativeOverflowSlot(notch: notch, frames: nativeOverflowBounds()) == nil
@@ -359,7 +359,7 @@ private extension MenuBarGeometryRefresh {
             sampleOnResume = false
             guard let nextInterval else { break }
             let wakeBy = isFast ? fastDeadline : max(probeUntil, trailingDeadline)
-            let next = readAt < wakeBy ? min(readAt + nextInterval, wakeBy) : readAt + nextInterval
+            let next = wokeAt < wakeBy ? min(wokeAt + nextInterval, wakeBy) : wokeAt + nextInterval
             if (try? await sleep(max(.zero, now().duration(to: next)))) == nil { break }
         }
         if !Task.isCancelled, visibleSlot.isCurrent(ticket), watchedSlot != nil, hasOverflow(on: notch) {

@@ -9,14 +9,28 @@
 import AppKit
 import ThawConcurrency
 
+/// On macOS 27.2.1, a capture breaks mouse routing in the menu bar, so a ⌘-drag there can't start (#1964).
 @MainActor
 final class MenuBarCommandDragPause {
     struct Input {
         var isCommandDown = false
         var isButtonDown = false
+        var isPointerInMenuBar = false
 
         @MainActor static var current: Input {
-            Input(isCommandDown: NSEvent.modifierFlags.contains(.command), isButtonDown: MouseHelpers.isButtonPressed())
+            Input(
+                isCommandDown: NSEvent.modifierFlags.contains(.command),
+                isButtonDown: MouseHelpers.isButtonPressed(),
+                isPointerInMenuBar: MouseHelpers.locationAppKit.map(isInMenuBar) ?? false
+            )
+        }
+
+        private static func isInMenuBar(_ location: CGPoint) -> Bool {
+            NSScreen.screens.contains { screen in
+                let height = screen.getMenuBarHeight() ?? screen.menuBarHeightFallback
+                return location.x >= screen.frame.minX && location.x <= screen.frame.maxX
+                    && location.y <= screen.frame.maxY && location.y >= screen.frame.maxY - height
+            }
         }
     }
 
@@ -32,7 +46,9 @@ final class MenuBarCommandDragPause {
 
     private var isActive: Bool {
         let input = input()
-        return input.isCommandDown || (press.isRunning && input.isButtonDown)
+        return press.isRunning
+            ? input.isCommandDown || input.isButtonDown
+            : input.isCommandDown && input.isPointerInMenuBar
     }
 
     func waitUntilReleased() async {
@@ -42,7 +58,7 @@ final class MenuBarCommandDragPause {
     }
 
     func followClick(inMenuBar: Bool, withCommand: Bool, follow: @escaping @MainActor (_ inMenuBar: Bool) -> Void) {
-        guard withCommand || isActive else { return follow(inMenuBar) }
+        guard (withCommand && inMenuBar) || isActive else { return follow(inMenuBar) }
         pressedInMenuBar = pressedInMenuBar || inMenuBar
         guard !press.isRunning else { return }
         press.replace { [weak self] ticket in
